@@ -45,6 +45,11 @@ def get_2d_timestep(dx, dy, D):
     """Stable time-step for 2D FTCS diffusion-reaction."""
     return (min(dx, dy) ** 2) / (5 * D)
 
+
+def get_3d_timestep(dx, dy, dz, D):
+    """Conservative stable time-step for 3D FTCS diffusion-reaction."""
+    return (min(dx, dy, dz) ** 2) / (7 * D)
+
 def create_gtv_2d(nx, ny, dx, dy, initial_radius=10.0, U_MAX=1.0):
     """Create circular initial condition centered in physical coordinates."""
     x = (np.arange(nx) - (nx - 1) / 2) * dx
@@ -110,6 +115,10 @@ def init_2d_disk_from_coords(xx, yy, radius_mm, umax=1.0):
     return np.where(xx**2 + yy**2 <= radius_mm**2, umax, 0.0)
 
 
+def init_3d_sphere_from_coords(xx, yy, zz, radius_mm, umax=1.0):
+    return np.where(xx**2 + yy**2 + zz**2 <= radius_mm**2, umax, 0.0)
+
+
 def laplacian_1d(u, dx):
     lap = (np.roll(u, -1) + np.roll(u, 1) - 2 * u) / (dx**2)
     # Neumann at left (symmetry), Dirichlet-like at right
@@ -129,6 +138,19 @@ def laplacian_2d_dirichlet(u, dx):
     return (u_top + u_bottom + u_left + u_right - 4 * u) / (dx**2)
 
 
+def laplacian_3d_dirichlet(u, dx):
+    u_xp, u_xm = np.roll(u, -1, axis=0), np.roll(u, 1, axis=0)
+    u_yp, u_ym = np.roll(u, -1, axis=1), np.roll(u, 1, axis=1)
+    u_zp, u_zm = np.roll(u, -1, axis=2), np.roll(u, 1, axis=2)
+
+    # Keep border fixed using edge values (same idea as 2D version)
+    u_xp[-1, :, :], u_xm[0, :, :] = u[-1, :, :], u[0, :, :]
+    u_yp[:, -1, :], u_ym[:, 0, :] = u[:, -1, :], u[:, 0, :]
+    u_zp[:, :, -1], u_zm[:, :, 0] = u[:, :, -1], u[:, :, 0]
+
+    return (u_xp + u_xm + u_yp + u_ym + u_zp + u_zm - 6 * u) / (dx**2)
+
+
 def make_env_noise_1d(n, dx, corr_len_mm=6.0, seed=17):
     rng = np.random.default_rng(seed)
     noise = rng.normal(0, 1, n)
@@ -139,6 +161,13 @@ def make_env_noise_1d(n, dx, corr_len_mm=6.0, seed=17):
 def make_env_noise_2d(ny, nx, dx, corr_len_mm=6.0, seed=17):
     rng = np.random.default_rng(seed + 1)
     noise = rng.normal(0, 1, (ny, nx))
+    noise = gaussian_filter(noise, sigma=corr_len_mm / dx)
+    return noise / np.std(noise)
+
+
+def make_env_noise_3d(nz, ny, nx, dx, corr_len_mm=6.0, seed=17, seed_offset=2):
+    rng = np.random.default_rng(seed + seed_offset)
+    noise = rng.normal(0, 1, (nz, ny, nx))
     noise = gaussian_filter(noise, sigma=corr_len_mm / dx)
     return noise / np.std(noise)
 
@@ -230,8 +259,135 @@ def simulate_2d_all(xx, yy, save_days, steps, dt, dx, D, rho, umax, sigma_demo, 
 
     return results, env_noise_2d
 
-# For P3_Scaling law
 
+def simulate_3d_all(xx, yy, zz, save_days, steps, dt, dx, D, rho,
+    umax,
+    sigma_demo,
+    sigma_env,
+    r_GTV,
+    seed=17,
+    corr_len_mm=6.0,
+    run_det=True,
+    run_demo=True,
+    run_env=True,
+    env_seed_offset=2,
+):
+    if not (run_det or run_demo or run_env):
+        raise ValueError("At least one mode must be enabled: run_det, run_demo, or run_env.")
+
+    u0 = init_3d_sphere_from_coords(xx, yy, zz, r_GTV, umax=umax)
+
+    u_det = u0.copy() if run_det else None
+    u_demo = u0.copy() if run_demo else None
+    u_env = u0.copy() if run_env else None
+
+    env_noise_3d = None
+    if run_env:
+        env_noise_3d = make_env_noise_3d(
+            u0.shape[0],
+            u0.shape[1],
+            u0.shape[2],
+            dx,
+            corr_len_mm=corr_len_mm,
+            seed=seed,
+            seed_offset=env_seed_offset,
+        )
+
+    results = {}
+    if run_det:
+        results["det"] = {0: u_det.copy()}
+    if run_demo:
+        results["demo"] = {0: u_demo.copy()}
+    if run_env:
+        results["env"] = {0: u_env.copy()}
+
+    for step in range(1, steps + 1):
+        current_day = step * dt
+
+        # Deterministic
+        if run_det:
+            u_det += dt * (D * laplacian_3d_dirichlet(u_det, dx) + rho * u_det * (1 - u_det / umax))
+            u_det = np.clip(u_det, 0, umax)
+
+        # Demographic noise
+        if run_demo:
+            noise_demo = (
+                sigma_demo
+                * np.sqrt(np.abs(u_demo * (1 - u_demo / umax)))
+                * np.random.normal(0, 1, u_demo.shape)
+                * np.sqrt(dt)
+            )
+            u_demo += dt * (D * laplacian_3d_dirichlet(u_demo, dx) + rho * u_demo * (1 - u_demo / umax)) + noise_demo
+            u_demo = np.clip(u_demo, 0, umax)
+
+        # Environmental noise in rho
+        if run_env:
+            local_rho_3d = np.maximum(rho + sigma_env * env_noise_3d, 0.0)
+            u_env += dt * (D * laplacian_3d_dirichlet(u_env, dx) + local_rho_3d * u_env * (1 - u_env / umax))
+            u_env = np.clip(u_env, 0, umax)
+
+        if abs(current_day - round(current_day)) < 1e-5:
+            day_int = int(round(current_day))
+            if day_int in save_days:
+                if run_det:
+                    results["det"][day_int] = u_det.copy()
+                if run_demo:
+                    results["demo"][day_int] = u_demo.copy()
+                if run_env:
+                    results["env"][day_int] = u_env.copy()
+
+    return results, env_noise_3d
+
+
+def simulate_3d_env(
+    xx,
+    yy,
+    zz,
+    save_days,
+    steps,
+    dt,
+    dx,
+    D,
+    rho,
+    umax,
+    sigma_env,
+    r_GTV,
+    seed=17,
+    corr_len_mm=6.0,
+    env_seed_offset=2,
+    as_dict=False,
+):
+    """Run only the 3D environmental-noise branch (same equation as simulate_3d_all)."""
+    results, env_noise_3d = simulate_3d_all(
+        xx,
+        yy,
+        zz,
+        save_days,
+        steps,
+        dt,
+        dx,
+        D,
+        rho,
+        umax,
+        sigma_demo=0.0,
+        sigma_env=sigma_env,
+        r_GTV=r_GTV,
+        seed=seed,
+        corr_len_mm=corr_len_mm,
+        run_det=False,
+        run_demo=False,
+        run_env=True,
+        env_seed_offset=env_seed_offset,
+    )
+
+    if as_dict:
+        return {
+            "results": results,
+            "env": results.get("env", {}),
+            "env_noise_3d": env_noise_3d,
+        }
+
+    return results, env_noise_3d
 
 def extract_A_and_P(u_matrix, dx, dy, threshold=0.5):
     """
