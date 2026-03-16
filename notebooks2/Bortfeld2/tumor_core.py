@@ -423,6 +423,46 @@ def extract_A_and_P(u_matrix, dx, dy, threshold=0.5):
     # (In your old code A = Perimeter, V = Area)
     return Perimeter, Area
 
+
+def extract_S_and_V_3d(u_volume, dx, dy, dz, threshold=0.5):
+    """
+    Extract Surface Area (S) and Volume (V) from a 3D tumor mask using a mesh,
+    following the same geometric idea used by PyRadiomics/IBSI:
+    - Surface: sum of triangle areas on the ROI mesh.
+    - Volume: sum of signed tetrahedron volumes formed by each mesh face and origin.
+    """
+    # If no meaningful tumor is present around the threshold, return zeros.
+    if np.max(u_volume) <= threshold or np.count_nonzero(u_volume > threshold) < 4:
+        return 0.0, 0.0
+
+    # Zero-padding helps when the lesion touches the grid boundary.
+    padded = np.pad(u_volume, pad_width=1, mode="constant", constant_values=0.0)
+
+    try:
+        verts, faces, _, _ = measure.marching_cubes(
+            padded,
+            level=threshold,
+            spacing=(dx, dy, dz),
+        )
+    except ValueError:
+        return 0.0, 0.0
+
+    if faces.size == 0:
+        return 0.0, 0.0
+
+    # --- Surface area ---
+    surface_area = float(measure.mesh_surface_area(verts, faces))
+
+    # --- Mesh volume via tetrahedra with origin ---
+    tri = verts[faces]  # (n_faces, 3, 3)
+    v0 = tri[:, 0, :]
+    v1 = tri[:, 1, :]
+    v2 = tri[:, 2, :]
+    signed_tetra = np.einsum("ij,ij->i", v0, np.cross(v1, v2)) / 6.0
+    volume = float(np.abs(np.sum(signed_tetra)))
+
+    return surface_area, volume
+
 def simulate_2d_env(xx, yy, save_days, steps, dt, dx, dy, D, rho, umax, sigma_env, r_GTV, corr_len_mm, seed):
     """
     Simula SOLO el ruido ambiental y extrae las métricas A y V en los días indicados.
