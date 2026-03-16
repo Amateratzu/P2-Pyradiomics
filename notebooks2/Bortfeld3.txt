@@ -1,0 +1,19 @@
+**Parte 1: Generación de Cohortes Virtuales (Simulación)**
+
+1. **Entorno:** Trabajaremos en un *nuevo* Jupyter Notebook, llamando a las funciones que ya corregimos en tu archivo `tumor_core.py`.
+2. **Tres Poblaciones:** Vamos a configurar el modelo para simular tres tipos de cáncer distintos basados en los datos del MSD: Cerebro (Task01), Próstata (Task05) y añadiremos Pulmón (Lung) como tercer caso de estudio.
+3. **Parámetros Específicos:** Para cada tipo de tumor, definiremos una tríada de parámetros biológicos única:
+* **$\mathcal{D}$ (Difusión):** Qué tan rápido invaden las células el tejido circundante.
+* **$\rho$ (Proliferación):** Qué tan rápido se multiplican.
+* **`corr_len_mm` (Ruido Ambiental):** La longitud de correlación que define la heterogeneidad y estructura del tejido (el tamaño de los "parches").
+
+
+4. **Enfoque de Ruido:** El ruido demográfico será ignorado o puesto a cero. Nos concentraremos *únicamente* en el efecto del ruido ambiental (`sigma_env`).
+5. **Ejecución:** Crearemos un bucle que corra 20 simulaciones (20 "pacientes virtuales") por cada tipo de tumor. La única diferencia entre los 20 pacientes de un mismo órgano será la semilla (`seed`), lo que generará variabilidad estocástica natural.
+6. **Exportación:** Extraeremos los datos clave de crecimiento (tiempo, Área y Perímetro/Volumen en 2D) de esas 60 simulaciones y los guardaremos estructuradamente en tres archivos: `brain_simulations.csv`, `prostate_simulations.csv` y `lung_simulations.csv`.
+
+**Parte 2: Análisis de Leyes de Escala ($\beta$)**
+
+1. **Lectura y Procesamiento:** En el mismo notebook (o en uno de análisis), cargaremos esos tres `.csv`.
+2. **Cálculo de $\beta$:** Para cada población (Cerebro, Próstata, Pulmón), graficaremos en escala Log-Log el Perímetro frente al Área de sus 20 simulaciones.
+3. **Validación Geométrica:** Calcularemos la pendiente de esa regresión, que será nuestro exponente $\beta$. El objetivo final es demostrar que el modelo de Fisher-KPP con ruido ambiental produce un $\beta$ *diferente* para el cerebro frente a la próstata o el pulmón, y que estos $\beta$ simulados tienen sentido si luego los comparamos con los de los pacientes reales del MSD.
